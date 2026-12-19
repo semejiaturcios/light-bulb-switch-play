@@ -1645,6 +1645,51 @@ kbd {
     });
   }
 })();
+(() => {
+  if (!("serviceWorker" in navigator)) return;
+  const workers = navigator.serviceWorker;
+  let controlled = Boolean(workers.controller);
+  let pending = false;
+
+  function applyUpdate() {
+    if (!pending || document.hidden || document.querySelector("dialog[open]")) return;
+    pending = false;
+    location.reload();
+  }
+
+  workers.addEventListener("controllerchange", () => {
+    if (controlled) {
+      pending = true;
+      applyUpdate();
+    } else {
+      controlled = true;
+      const notice = document.createElement("div");
+      notice.setAttribute("role", "status");
+      notice.style.cssText = "position:fixed;top:20%;left:50%;transform:translateX(-50%);background:#211950;color:#fff4af;border-radius:2rem;padding:.65rem 1.2rem;z-index:5;pointer-events:none;white-space:nowrap";
+      notice.textContent = "Ready offline";
+      document.body.append(notice);
+      setTimeout(() => notice.remove(), 3500);
+    }
+  });
+  document.addEventListener("close", applyUpdate, true);
+
+  async function refresh() {
+    if (document.hidden || !navigator.onLine) return;
+    try {
+      const registration = await workers.register("./sw.js", {updateViaCache: "none"});
+      if (registration.active && !registration.installing) await registration.update();
+    } catch {
+      // Network access may lag behind the online event. Retry on the next check.
+    }
+  }
+  window.addEventListener("online", refresh);
+  document.addEventListener("visibilitychange", () => {
+    applyUpdate();
+    refresh();
+  });
+  setInterval(refresh, 5 * 60 * 1000);
+  refresh();
+})();
 </script>
 </body>
 </html>
