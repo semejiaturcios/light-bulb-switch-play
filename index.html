@@ -1530,12 +1530,12 @@ kbd {
     }
   });
 
-  reset.addEventListener("click", () => {
-    resetDialog.returnValue = "";
-    resetDialog.showModal();
+  reset.addEventListener("click", () => resetDialog.showModal());
+  // Save synchronously. An immediate reload can discard the dialog's close event.
+  resetDialog.addEventListener("submit", event => {
+    if (event.submitter?.value === "reset") update("reset");
   });
   resetDialog.addEventListener("close", () => {
-    if (resetDialog.returnValue === "reset") update("reset");
     toggle.focus({preventScroll: true});
   });
 
