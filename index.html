@@ -1076,7 +1076,6 @@ kbd {
   const progressKey = "lightBulb.progress.v1";
   let progress = { lit: true, flips: 0, onMs: 0 };
   let lastSaved = null;
-  let sampledAt = performance.now();
   let meterTimer;
   let suspended = false;
 
@@ -1088,7 +1087,7 @@ kbd {
     .map(n => String(n).padStart(2,"0")).join(":");
 
   // Each row covers one local day and tariff. Keep older undated usage separate.
-  function record(ms, flips, date) {
+  function record(ms, flips, date, recent) {
     const day = dayKey(date);
     let row = progress.rows[0];
     if (!row || !Number.isFinite(row.full) || row.day !== day || row.rate !== price.rate || row.currency !== price.currency) {
@@ -1105,25 +1104,29 @@ kbd {
     // Store savings at the wattage in effect during this interval.
     const savedWh = (ms - equivalent) * price.watts / 3600000;
     if (Number.isFinite(row.savedWh)) row.savedWh += savedWh;
-    recordRecent(ms,flips,date,savedWh);
+    if (recent) recordRecent(ms,flips,date,savedWh);
     row.wh += equivalent * price.watts / 3600000;
     row.flips += flips;
   }
 
-  function accrue(ms, flipped) {
-    const now = new Date();
+  function accrue(now, flipped) {
     progress.recent ??= [];
-    const cutoff = Math.floor(now.getTime()/minute)-1439;
+    const cutoff = Math.floor(now/minute)-1439;
     while (progress.recent.length && progress.recent.at(-1).at<cutoff) progress.recent.pop();
-    let start = now.getTime() - ms;
-    while (start < now.getTime()) {
+    // Older saves have no timestamp. Keep their totals and start timing now.
+    const last = progress.countedThrough;
+    let start = progress.lit && Number.isSafeInteger(last) && last > 0 ? last : now;
+    while (start < now) {
       const date = new Date(start);
       const midnight = new Date(date.getFullYear(),date.getMonth(),date.getDate()+1).getTime();
-      const end = Math.min(midnight,now.getTime(),(Math.floor(start/minute)+1)*minute);
-      record(end-start,0,date);
+      // For long absences, split older usage by day, only the last 24h by minute.
+      const recent = start >= cutoff * minute;
+      const boundary = recent ? (Math.floor(start/minute)+1)*minute : cutoff*minute;
+      const end = Math.min(midnight,now,boundary);
+      record(end-start,0,date,recent);
       start = end;
     }
-    if (flipped) record(0,1,now);
+    if (flipped) record(0,1,new Date(now),true);
   }
 
   const range = document.getElementById("time-range");
@@ -1409,7 +1412,7 @@ kbd {
   });
 
   // Read before writing so a sleeping tab can't undo a reset made in another tab.
-  function readProgress(now) {
+  function readProgress() {
     if (!storageWarning.hidden) return;
     try {
       const raw = localStorage.getItem(progressKey);
@@ -1425,7 +1428,6 @@ kbd {
       }
       progress = saved;
       lastSaved = raw;
-      sampledAt = now;
     } catch (error) {
       // An invalid save can be replaced. Blocked storage requires a session-only game.
       if (!(error instanceof SyntaxError)) storageWarning.hidden = false;
@@ -1473,9 +1475,8 @@ kbd {
   function update(action = "tick") {
     if (suspended) return;
     clearTimeout(meterTimer);
-    const now = performance.now();
-    readProgress(now);
-    // Only this open page's elapsed time counts. No wall clock is saved.
+    readProgress();
+    const now = Date.now();
     if (!Array.isArray(progress.rows)) {
       progress.rows = [];
       progress.fullMs = progress.onMs;
@@ -1485,8 +1486,7 @@ kbd {
           wh:progress.onMs*price.watts/3600000, rate:price.rate, currency:price.currency};
       }
     }
-    accrue(progress.lit ? now-sampledAt : 0, action==="flip");
-    sampledAt = now;
+    accrue(now, action==="flip");
     if (action === "flip") {
       progress.lit = !progress.lit;
       progress.flips++;
@@ -1495,15 +1495,21 @@ kbd {
     } else if (action === "reset") {
       progress = { lit: false, flips: 0, onMs: 0, fullMs:0, rows:[], recent:[], level:progress.level };
     }
+    // Persist the checkpoint with the totals so reopening never counts an interval twice.
+    progress.countedThrough = progress.lit ? now : null;
     if (action !== "sync") saveProgress();
     render();
-    if (progress.lit && action !== "leave") {
+    if (progress.lit && !document.hidden && action !== "leave") {
       meterTimer = setTimeout(update, Math.ceil(1000 - progress.onMs % 1000));
     }
   }
 
   update();
-  document.addEventListener("visibilitychange", () => update());
+  function resumeMeter() {
+    if (!document.hidden && storageWarning.hidden) setPrice(readPrice());
+    update();
+  }
+  document.addEventListener("visibilitychange", resumeMeter);
   window.addEventListener("pagehide", () => {
     update("leave");
     suspended = true;
@@ -1511,8 +1517,7 @@ kbd {
   window.addEventListener("pageshow", event => {
     if (!event.persisted) return;
     suspended = false;
-    sampledAt = performance.now();
-    update();
+    resumeMeter();
   });
   window.addEventListener("storage", event => {
     if (event.key === progressKey) update("sync");
